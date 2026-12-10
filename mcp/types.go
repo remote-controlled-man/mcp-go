@@ -205,7 +205,28 @@ type JSONRPCMessage any
 // in version.go.
 
 // ProgressToken is used to associate progress notifications with the original request.
+// Large integer tokens decoded from JSON are represented as json.Number to retain their precision.
 type ProgressToken any
+
+func unmarshalProgressToken(raw json.RawMessage) (ProgressToken, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9') {
+		number := json.Number(raw)
+		if value, integer := integerRequestNumber(number); integer {
+			const maxSafeInteger = 1<<53 - 1
+			if n, fits := value.(int64); !fits || n < -maxSafeInteger || n > maxSafeInteger {
+				return number, nil
+			}
+		}
+	}
+	var token ProgressToken
+	if err := json.Unmarshal(raw, &token); err != nil {
+		return nil, err
+	}
+	return token, nil
+}
 
 // Cursor is an opaque token used to represent a cursor for pagination.
 type Cursor string
@@ -237,13 +258,31 @@ func (m *Meta) MarshalJSON() ([]byte, error) {
 }
 
 func (m *Meta) UnmarshalJSON(data []byte) error {
-	raw := make(map[string]any)
+	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	m.ProgressToken = raw["progressToken"]
+
+	token, err := unmarshalProgressToken(raw["progressToken"])
+	if err != nil {
+		return err
+	}
 	delete(raw, "progressToken")
-	m.AdditionalFields = raw
+
+	var fields map[string]any
+	if raw != nil {
+		fields = make(map[string]any, len(raw))
+	}
+	for name, field := range raw {
+		var value any
+		if err := json.Unmarshal(field, &value); err != nil {
+			return err
+		}
+		fields[name] = value
+	}
+
+	m.ProgressToken = token
+	m.AdditionalFields = fields
 	return nil
 }
 
@@ -323,6 +362,14 @@ func (p *NotificationParams) UnmarshalJSON(data []byte) error {
 	}
 	m := make(map[string]any, len(fields))
 	for name, raw := range fields {
+		if name == "progressToken" {
+			token, err := unmarshalProgressToken(raw)
+			if err != nil {
+				return err
+			}
+			m[name] = token
+			continue
+		}
 		if name == "requestId" {
 			var id RequestId
 			if err := json.Unmarshal(raw, &id); err == nil {
@@ -782,6 +829,26 @@ type ProgressNotificationParams struct {
 	// Message related to progress. This should provide relevant human-readable
 	// progress information.
 	Message string `json:"message,omitempty"`
+}
+
+// UnmarshalJSON preserves the precision of a large integer progress token.
+func (p *ProgressNotificationParams) UnmarshalJSON(data []byte) error {
+	type params ProgressNotificationParams
+	decoded := struct {
+		*params
+		ProgressToken json.RawMessage `json:"progressToken"`
+	}{params: (*params)(p)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if len(decoded.ProgressToken) != 0 {
+		token, err := unmarshalProgressToken(decoded.ProgressToken)
+		if err != nil {
+			return err
+		}
+		p.ProgressToken = token
+	}
+	return nil
 }
 
 /* Pagination */

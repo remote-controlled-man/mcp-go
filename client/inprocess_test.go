@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -503,6 +504,44 @@ func TestInProcessMCPClient_Notifications(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Timed out waiting for notification from in-process transport")
+	}
+}
+
+func TestInProcessMCPClient_CallToolPreservesProgressToken(t *testing.T) {
+	for _, version := range []string{mcp.ProtocolVersion20260728, mcp.ProtocolVersion20251125} {
+		t.Run(version, func(t *testing.T) {
+			srv := server.NewMCPServer("progress-test", "1.0.0", server.WithToolCapabilities(true))
+			srv.AddTool(mcp.NewTool("echo-progress-token"), func(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				token, err := json.Marshal(request.Params.Meta.ProgressToken)
+				if err != nil {
+					return nil, err
+				}
+				return mcp.NewToolResultText(string(token)), nil
+			})
+
+			client, err := NewInProcessClient(srv)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, client.Close()) })
+			require.NoError(t, client.Start(t.Context()))
+
+			var initRequest mcp.InitializeRequest
+			initRequest.Params.ProtocolVersion = version
+			initRequest.Params.ClientInfo = mcp.Implementation{Name: "progress-client", Version: "1.0.0"}
+			_, err = client.Initialize(t.Context(), initRequest)
+			require.NoError(t, err)
+			require.Equal(t, version, client.ProtocolVersion())
+
+			var request mcp.CallToolRequest
+			request.Params.Name = "echo-progress-token"
+			request.Params.Meta = &mcp.Meta{ProgressToken: int64(9007199254740993)}
+			result, err := client.CallTool(t.Context(), request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+			require.Len(t, result.Content, 1)
+			content, ok := mcp.AsTextContent(result.Content[0])
+			require.True(t, ok)
+			require.Equal(t, "9007199254740993", content.Text)
+		})
 	}
 }
 

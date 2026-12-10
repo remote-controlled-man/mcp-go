@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -109,7 +110,9 @@ func (c *Client) applyRequestMeta(ctx context.Context, params any) any {
 
 	meta := map[string]any{}
 	if raw, ok := fields["_meta"]; ok {
-		_ = json.Unmarshal(raw, &meta)
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		_ = decoder.Decode(&meta)
 	}
 	meta[mcp.MetaKeyProtocolVersion] = c.protocolVersion
 	capabilities := c.effectiveCapabilities()
